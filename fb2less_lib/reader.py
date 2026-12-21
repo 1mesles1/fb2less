@@ -280,7 +280,6 @@ class MainWindow:
         r, c = self.screen.getmaxyx()
         f_off = 1 if self.show_status else 0
 
-        # Математически точный расчет высоты текстового поля для анимации
         if self.show_border == 2:
             t_off, d_h, y_b = 1, r - 3 - f_off, r - 1 - f_off
         elif self.show_border == 1:
@@ -289,13 +288,10 @@ class MainWindow:
             t_off, d_h, y_b = 0, r - f_off, r - f_off
 
         y_t = t_off
-
-        # Полная синхронизация расчета ширины и margin с методом prepare_lines
         border_space = 2 if self.show_border > 0 else 0
         w_curr = min(c - border_space - 4, self.width)
         margin = (c - w_curr) // 2
 
-        # Границы стирания старой страницы
         if self.show_border == 0:
             x_l, x_r = 0, c
         elif self.show_border == 1:
@@ -303,29 +299,31 @@ class MainWindow:
         else:
             x_l, x_r = margin - 1, margin + w_curr + 1
 
-        width = x_r - x_l
-        step = max(1, width // 20)
+        width = max(1, x_r - x_l)
+        duration = 0.14  # Целевое время одной фазы в секундах (одинаково на любом CPU)
 
-        # ФАЗА 1: Уход старой страницы (В виртуальный буфер, без мерцания)
-        if self.flip_mode in [1, 3, 4]:
-            rng = (
-                range(x_r - 1, x_l - step, -step)
-                if direction > 0
-                else range(x_l, x_r + step, step)
-            )
-            for x in rng:
-                for cx in range(
-                    x,
-                    x + step if direction > 0 else x - step,
-                    1 if direction > 0 else -1,
-                ):
-                    if x_l <= cx < x_r:
-                        self.screen.vline(
-                            y_t, cx, ord(" ") | curses.color_pair(3), y_b - y_t
-                        )
+        # ФАЗА 1: Уход старой страницы
+        if self.flip_mode in (1, 3, 4):
+            t_start = time.monotonic()
+            last_x = x_r if direction > 0 else x_l
+            while True:
+                progress = min(1.0, (time.monotonic() - t_start) / duration)
+                if direction > 0:
+                    cur_x = int(x_r - width * progress)
+                    for cx in range(cur_x, last_x):
+                        if x_l <= cx < x_r:
+                            self.screen.vline(y_t, cx, ord(" ") | curses.color_pair(3), y_b - y_t)
+                else:
+                    cur_x = int(x_l + width * progress)
+                    for cx in range(last_x, cur_x):
+                        if x_l <= cx < x_r:
+                            self.screen.vline(y_t, cx, ord(" ") | curses.color_pair(3), y_b - y_t)
+                last_x = cur_x
                 self.screen.noutrefresh()
                 curses.doupdate()
-                time.sleep(0.01)
+                if progress >= 1.0:
+                    break
+                time.sleep(0.008)
         elif self.flip_mode == 2:
             for x in range(x_l, x_r):
                 self.screen.vline(y_t, x, ord(" ") | curses.color_pair(3), y_b - y_t)
@@ -339,56 +337,46 @@ class MainWindow:
         )
 
         # ФАЗА 2: Появление новой страницы
-        if self.flip_mode in [2, 3, 4]:
+        if self.flip_mode in (2, 3, 4):
             try:
-                # Создаем временное виртуальное окно размером во весь экран
                 v_win = curses.newwin(r, c, 0, 0)
-
-                # Подменяем окно приложения на виртуальное, чтобы redraw_scr нарисовал всё туда
                 orig_screen = self.screen
                 self.screen = v_win
                 self.redraw_scr()
                 self.screen = orig_screen
 
-                # Цикл анимации: шторка открывает готовую страницу из ОЗУ
-                for x in (
-                    range(x_r - 1, x_l - step, -step)
-                    if (self.flip_mode in [2, 3] and direction > 0)
-                    or (self.flip_mode == 4 and direction < 0)
-                    else range(x_l, x_r + step, step)
-                ):
-                    # ТВОЯ РОДНАЯ СКОРОСТЬ: Мгновенно копируем страницу на реальный экран
+                rtl = (self.flip_mode in (2, 3) and direction > 0) or (
+                    self.flip_mode == 4 and direction < 0
+                )
+                dur2 = duration if self.flip_mode != 2 else 0.22
+                t_start = time.monotonic()
+
+                while True:
+                    progress = min(1.0, (time.monotonic() - t_start) / dur2)
                     v_win.overwrite(self.screen)
 
-                    # Накладываем поверх шторку черноты на нераскрытую часть
-                    cov_rng = (
-                        range(x_l, x)
-                        if (self.flip_mode in [2, 3] and direction > 0)
-                        or (self.flip_mode == 4 and direction < 0)
-                        else range(x, x_r)
-                    )
+                    if rtl:
+                        x = int(x_r - width * progress)
+                        cov_rng = range(x_l, x)
+                    else:
+                        x = int(x_l + width * progress)
+                        cov_rng = range(x, x_r)
+
                     for cx in cov_rng:
-                        self.screen.vline(
-                            y_t, cx, ord(" ") | curses.color_pair(3), y_b - y_t
-                        )
+                        self.screen.vline(y_t, cx, ord(" ") | curses.color_pair(3), y_b - y_t)
 
-                    # ЖЕСТКАЯ СИНХРОНИЗАЦИЯ ДЛЯ TERMUX:
-                    # noutrefresh гарантирует, что кадр уйдет на отрисовку ТОЛЬКО тогда,
-                    # когда и overwrite, и все линии vline уже полностью нарисованы.
                     self.screen.noutrefresh()
-                    curses.doupdate()  # Атомарный вывод совмещенного кадра
+                    curses.doupdate()
+                    if progress >= 1.0:
+                        break
+                    time.sleep(0.008)
 
-                    time.sleep(0.01 if self.flip_mode != 2 else 0.02)
-
-                # Удаляем виртуальное окно из памяти
                 del v_win
-            except:
+            except Exception:
                 pass
 
-            # Окончательный чистый рендер страницы
-            self.redraw_scr()
-        else:
-            self.redraw_scr()
+        self.redraw_scr()
+
 
     def redraw_scr(self):
         r, c = self.screen.getmaxyx()
@@ -505,7 +493,7 @@ class MainWindow:
                 r_x = c - 1 if self.show_border == 1 else x_r
                 l_x = 0 if self.show_border == 1 else x_l
 
-                ver_str = " fb2less v1.0.7 "
+                ver_str = " fb2less v1.0.8 "
                 ver_x = r_x - len(ver_str) - 2
 
                 if ver_x > l_x + 2:
@@ -1348,12 +1336,12 @@ def main():
     history_path = os.path.join(config_dir, "history.json")
 
     if args.version:
-        print("fb2less version 1.0.7")
+        print("fb2less version 1.0.8")
         return
 
     if args.credits:
         print("┌──────────────────────────────────────────────────────────┐")
-        print("│                      fb2less v1.0.7                      │")
+        print("│                      fb2less v1.0.8                      │")
         print("├──────────────────────────────────────────────────────────┤")
         print("│  Разработчик:  measles                                   │")
         print("│                                                          │")

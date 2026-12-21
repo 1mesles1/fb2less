@@ -1,4 +1,4 @@
-# fb2less (v1.0.7)
+# fb2less (v1.0.8)
 **21 December 2026**
 
 Advanced terminal-based eBook reader for FB2, EPUB, and TXT formats.
