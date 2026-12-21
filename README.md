@@ -1,5 +1,5 @@
-# fb2less (v1.0.6)
-**17 May 2026**
+# fb2less (v1.0.7)
+**21 December 2026**
 
 Advanced terminal-based eBook reader for FB2, EPUB, and TXT formats.
 
@@ -12,8 +12,10 @@ Advanced terminal-based eBook reader for FB2, EPUB, and TXT formats.
   - Interactive library manager (`L`) with search and smart sorting.
   - **Sorting**: Organize your collection by **Title**, **Author**, or **Series** (`s`).
 - **Voice Reading (TTS)**:
-  - Synchronized line-by-line speech generation (`V`).
-  - **Dynamic Engines & Voices**: Switch between `spd-say` and `espeak-ng` dynamically. Select any installed system voice via an interactive, scrollable popup menu.
+  - Gapless line-by-line speech generation (`V`) with background RAM pre-buffering for smooth transitions.
+  - **Dynamic Engines & Voices**: Switch between `RHVoice`, `piper-tts` (neural voices), `spd-say`, and `espeak-ng` dynamically. Select any installed voice via an interactive, scrollable popup menu.
+  - **Sleep Timer**: Built-in countdown timer (`T`, 15–60 min) that automatically stops TTS or auto-scroll and saves your reading position.
+  - **Audiobook Export**: Export the current chapter or the entire book (as a single file or split by chapters) into `.ogg` or `.mp3` with metadata tags (`A`).
   - **Visual Focus**: The currently read line is highlighted in real-time.
   - **Smart Pagination**: Automatically turns pages as the narrator finishes the text.
   - **Multilingual Voices**: Automatically synchronizes the reading language with the selected system voice.
@@ -65,5 +67,7 @@ makepkg -si
 `fb2less [file]`
 
 ## Requirements
-For the **Voice Reading (TTS)** feature, you need to have the following installed:
-- **Linux**: `speech-dispatcher` (providing `spd-say`) and at least one engine like `espeak-ng` or `rhvoice` (e.g., `rhvoice-ru` for high-quality Russian voices).
+For the **Voice Reading (TTS)** and **Audiobook Export** features:
+- **Linux**: `rhvoice` (`RHVoice-test`), `speech-dispatcher` (`spd-say`), `espeak-ng`, or `piper-tts` (for neural voices), plus `paplay`/`aplay` for audio playback.
+- **Audio Export**: `ffmpeg` (with `libvorbis` / `libmp3lame` support) to export chapters or full books to `.ogg` / `.mp3`.
+

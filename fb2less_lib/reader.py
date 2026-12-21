@@ -13,6 +13,7 @@ class MainWindow:
         self.storage = Storage(filename)
         self.filename = self.storage.filename
         self.voice_active = False
+        self.sleep_timer_end = None  # Unix timestamp окончания таймера или None
 
         # 1. ЗАГРУЗКА ДАННЫХ
         conf = self.storage.load_config()
@@ -68,6 +69,9 @@ class MainWindow:
         self._footnote_re = re.compile(r"\[(.*?)\]")
         self._search_re = None
         self.reload_content()
+
+        self.export_active = False
+        self.export_progress = ""
 
         self.search_query = ""
         curses.start_color()
@@ -149,6 +153,23 @@ class MainWindow:
         }
 
         self.storage.save_all(config_data, self.history_data, book_info)
+
+    def cycle_sleep_timer(self):
+        """Циклически переключает таймер сна: Выкл -> 15 -> 30 -> 45 -> 60 мин"""
+        presets = [15, 30, 45, 60]
+        if not self.sleep_timer_end:
+            self.sleep_timer_end = time.time() + presets[0] * 60
+        else:
+            rem_min = (self.sleep_timer_end - time.time()) / 60.0
+            next_preset = None
+            for p in presets:
+                if p > rem_min + 1:
+                    next_preset = p
+                    break
+            if next_preset:
+                self.sleep_timer_end = time.time() + next_preset * 60
+            else:
+                self.sleep_timer_end = None
 
     def reload_content(self):
         import os
@@ -484,7 +505,7 @@ class MainWindow:
                 r_x = c - 1 if self.show_border == 1 else x_r
                 l_x = 0 if self.show_border == 1 else x_l
 
-                ver_str = " fb2less v1.0.6 "
+                ver_str = " fb2less v1.0.7 "
                 ver_x = r_x - len(ver_str) - 2
 
                 if ver_x > l_x + 2:
@@ -508,10 +529,15 @@ class MainWindow:
         if not self.show_status:
             return
         try:
-            # 1. Индикаторы закладок и голоса
-            bm = " [M]" if self.bookmarks else "    "
-            vs = " [V]" if getattr(self, "voice_active", False) else "    "
-            left = f"|==|:{str(self.width).ljust(3)}{bm}{vs}"
+            # 1. Индикаторы закладок, голоса и таймера сна
+            bm = " [M]" if self.bookmarks else " "
+            vs = " [V]" if getattr(self, 'voice_active', False) else ""
+            tm = ""
+            if getattr(self, 'sleep_timer_end', None):
+                rem = max(1, int((self.sleep_timer_end - time.time() + 59) // 60))
+                tm = f" [T:{rem}m]"
+            ex = f" [REC:{self.export_progress}]" if getattr(self, 'export_progress', '') else ""
+            left = f"|==|:{str(self.width).ljust(3)}{bm}{vs}{tm}{ex}"
 
             # 2. Индикатор автоскролла [S:x]
             am_indicator = f"[S:{self.scroll_speed}] " if self.auto_scroll else ""
@@ -557,155 +583,328 @@ class MainWindow:
     def _get_engines(self):
         """Возвращает список доступных в системе утилит TTS"""
         import shutil
-
         engines = []
-        if shutil.which("spd-say"):
-            engines.append("spd-say")
-        if shutil.which("espeak-ng"):
-            engines.append("espeak-ng")
+        if shutil.which('RHVoice-test') or shutil.which('spd-say'):
+            engines.append('rhvoice')
+        if shutil.which('piper-tts'):
+            engines.append('piper-tts')
+        if shutil.which('espeak-ng'):
+            engines.append('espeak-ng')
         return engines
 
     def _get_voices(self, engine):
-        """Правильный парсинг установленных голосов в Arch Linux"""
-        import subprocess
-
+        """Парсинг установленных голосов для RHVoice, Piper TTS и espeak-ng"""
+        import subprocess, os, glob
         voices = []
-
-        if engine == "spd-say":
+        if engine in ('rhvoice', 'spd-say'):
             try:
-                res = subprocess.run(
-                    ["spd-say", "-L"], capture_output=True, text=True, timeout=1
-                )
+                res = subprocess.run(['spd-say', '-L'], capture_output=True, text=True, timeout=1)
                 for line in res.stdout.splitlines():
-                    if line.strip() and not line.startswith("NAME"):
+                    if line.strip() and not line.startswith('NAME'):
                         parts = line.split()
                         if len(parts) >= 2:
-                            # ID голоса, Отображаемое имя, Язык
-                            voices.append(
-                                (parts[0], f"spd: {parts[0]} ({parts[1]})", parts[1])
-                            )
-            except:
+                            voices.append((parts[0], f"RHVoice: {parts[0]} ({parts[1]})", parts[1]))
+            except Exception:
                 pass
             if not voices:
-                voices.append(("rhvoice", "RHVoice (По умолчанию)", "ru"))
-
-        elif engine == "espeak-ng":
+                voices.append(('anna', 'RHVoice: anna (ru)', 'ru'))
+        elif engine == 'piper-tts':
+            search_dirs = [
+                '/usr/share/piper-voices',
+                os.path.expanduser('~/.local/share/piper-voices')
+            ]
+            for base_dir in search_dirs:
+                if os.path.isdir(base_dir):
+                    for onnx_path in sorted(glob.glob(os.path.join(base_dir, '**', '*.onnx'), recursive=True)):
+                        fname = os.path.basename(onnx_path)[:-5]  # без .onnx
+                        lang_code = fname.split('-')[0].replace('_', '-') if '-' in fname else 'ru'
+                        voices.append((onnx_path, f"Piper: {fname}", lang_code))
+            if not voices:
+                voices.append(('', 'Piper: модели .onnx не найдены', 'ru'))
+        elif engine == 'espeak-ng':
             try:
-                res = subprocess.run(
-                    ["espeak-ng", "--voices"], capture_output=True, text=True, timeout=1
-                )
+                res = subprocess.run(['espeak-ng', '--voices'], capture_output=True, text=True, timeout=1)
                 for line in res.stdout.splitlines():
                     parts = line.split()
-                    # Пропускаем заголовок таблицы espeak
-                    if len(parts) >= 5 and not parts[0].startswith("Pty"):
+                    if len(parts) >= 5 and not parts[0].startswith('Pty'):
                         lang = parts[1]
-                        voice_id = parts[4] if "/" in parts[4] else parts[3]
+                        voice_id = parts[4] if '/' in parts[4] else parts[3]
                         voices.append((voice_id, f"espeak: {voice_id} ({lang})", lang))
-            except:
+            except Exception:
                 pass
             if not voices:
-                voices.append(
-                    ("ru", "Espeak Ru (По умолчанию)", "ru")
-                )  # Чтобы брал из бара, пока не убираю
-
+                voices.append(('ru', 'Espeak Ru (По умолчанию)', 'ru'))
         return voices
+
+    def _synthesize_to_wav(self, text, out_path):
+        """Синтезирует одну строку в WAV-файл выбранным движком."""
+        import subprocess, shutil
+        voice_id = self.current_voice[0] if isinstance(self.current_voice, (list, tuple)) else str(self.current_voice)
+        engine = self.current_engine
+
+        if engine == 'piper-tts' and voice_id:
+            # Для Piper: 100% -> 1.0, 200% -> 0.5 (чем меньше length-scale, тем быстрее речь)
+            length_scale = max(0.35, min(2.0, 100.0 / max(50, self.voice_speed)))
+            cmd = ['piper-tts', '--model', voice_id, '--length-scale', f"{length_scale:.2f}", '--output_file', out_path]
+            subprocess.run(cmd, input=text, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif engine == 'espeak-ng':
+            es_speed = int(175 * (self.voice_speed / 100.0))
+            subprocess.run(['espeak-ng', '-v', voice_id, '-s', str(es_speed), '-w', out_path, text],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            if shutil.which('RHVoice-test'):
+                # RHVoice-test принимает реальные проценты: 100 = норма, 150 = 1.5x, 200 = 2x
+                rh_rate = max(50, min(300, int(self.voice_speed)))
+                subprocess.run(['RHVoice-test', '-p', voice_id, '-r', str(rh_rate), '-o', out_path],
+                               input=text, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                spd_val = int((self.voice_speed - 100) / 2) + 20
+                subprocess.run(['spd-say', '-o', 'rhvoice', '-y', voice_id, '-r', str(spd_val), '-t', 'text', '-w', text],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def toggle_tts(self, stop=False):
         import subprocess, threading
-
-        was_active = getattr(self, "voice_active", False)
+        was_active = getattr(self, 'voice_active', False)
         self.voice_active = False
 
         try:
-            subprocess.run(
-                ["spd-say", "-S"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            )
-        except:
+            subprocess.run(['spd-say', '-S'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
             pass
 
-        if hasattr(self, "tts_proc") and self.tts_proc:
+        if hasattr(self, 'tts_proc') and self.tts_proc:
             try:
                 self.tts_proc.terminate()
                 self.tts_proc.wait(timeout=0.2)
-            except:
+            except Exception:
                 pass
-            self.tts_proc = None
+        self.tts_proc = None
 
         if stop or was_active:
             return
 
-        # Инициализируем дефолты, если их еще нет в конфиге
-        if not hasattr(self, "current_engine"):
-            self.current_engine = "spd-say"
-        if not hasattr(self, "current_voice"):
-            self.current_voice = "rhvoice"
+        if not hasattr(self, 'current_engine') or self.current_engine == 'spd-say':
+            self.current_engine = 'rhvoice'
+        if not hasattr(self, 'current_voice'):
+            self.current_voice = 'anna'
 
         self.voice_active = True
         threading.Thread(target=self._tts_loop, daemon=True).start()
 
     def _tts_loop(self):
-        import subprocess, re, time, curses
+        import subprocess, re, time, curses, os, shutil, threading
 
-        while self.voice_active:
-            if self.par_index >= len(self.lines):
+        player = 'paplay' if shutil.which('paplay') else 'aplay'
+        shm_dir = '/dev/shm' if os.path.isdir('/dev/shm') else '/tmp'
+        pid = os.getpid()
+        cur_wav = os.path.join(shm_dir, f'fb2less_cur_{pid}.wav')
+        next_wav = os.path.join(shm_dir, f'fb2less_next_{pid}.wav')
+
+        def clean_line(idx):
+            if idx >= len(self.lines):
+                return ''
+            _, raw_text = self.lines[idx]
+            return re.sub(r'\[.*?\]', '', raw_text).strip()
+
+        def find_next_spoken_idx(start_idx):
+            idx = start_idx
+            while idx < len(self.lines):
+                if clean_line(idx):
+                    return idx
+                idx += 1
+            return None
+
+        try:
+            cur_idx = find_next_spoken_idx(self.par_index)
+            if cur_idx is None:
                 self.voice_active = False
-                break
+                return
 
-            p_type, text = self.lines[self.par_index]
-            clean_text = re.sub(r"\[.*?\]", "", text).strip()
+            self.par_index = cur_idx
+            curses.ungetch(curses.KEY_RESIZE)
 
-            if clean_text:
-                try:
-                    spd_val = int((self.voice_speed - 100) / 2) + 20
-                    voice_id_str = (
-                        self.current_voice[0]
-                        if isinstance(self.current_voice, (list, tuple))
-                        else str(self.current_voice)
-                    )
+            # Генерируем первую строку сразу
+            self._synthesize_to_wav(clean_line(cur_idx), cur_wav)
 
-                    if self.current_engine == "spd-say":
-                        full_cmd = [
-                            "spd-say",
-                            "-o",
-                            "rhvoice",
-                            "-y",
-                            voice_id_str,
-                            "-r",
-                            str(spd_val),
-                            "-t",
-                            "text",
-                            "-w",
-                            clean_text,
-                        ]
-                    elif self.current_engine == "espeak-ng":
-                        # ИСПРАВЛЕНО: возвращен расчет скорости, без которого espeak-ng падал с NameError
-                        es_speed = int(175 * (self.voice_speed / 100.0))
-                        full_cmd = [
-                            "espeak-ng",
-                            "-v",
-                            voice_id_str,
-                            "-s",
-                            str(es_speed),
-                            clean_text,
-                        ]
-
-                    self.tts_proc = subprocess.Popen(
-                        full_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                    )
-
-                    while self.tts_proc.poll() is None:
-                        if not self.voice_active:
-                            self.tts_proc.terminate()
-                            return
-                        time.sleep(0.01)
-                except:
-                    self.voice_active = False
+            while self.voice_active and cur_idx is not None:
+                if not os.path.exists(cur_wav) or os.path.getsize(cur_wav) == 0:
                     break
 
-            if self.voice_active:
-                time.sleep(0.1)
-                self.par_index += 1
+                # Запускаем воспроизведение текущей строки
+                self.tts_proc = subprocess.Popen([player, cur_wav], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+                # Параллельно в фоне генерируем следующую непустую строку
+                next_idx = find_next_spoken_idx(cur_idx + 1)
+                gen_thread = None
+                if next_idx is not None:
+                    if os.path.exists(next_wav):
+                        try:
+                            os.remove(next_wav)
+                        except Exception:
+                            pass
+                    gen_thread = threading.Thread(
+                        target=self._synthesize_to_wav,
+                        args=(clean_line(next_idx), next_wav),
+                        daemon=True
+                    )
+                    gen_thread.start()
+
+                # Ждём окончания воспроизведения текущей строки
+                while self.tts_proc.poll() is None:
+                    if not self.voice_active:
+                        self.tts_proc.terminate()
+                        return
+                    time.sleep(0.01)
+
+                if not self.voice_active or next_idx is None:
+                    break
+
+                # Дожидаемся окончания генерации следующей строки (обычно уже готова)
+                if gen_thread:
+                    gen_thread.join()
+
+                # Мгновенная подмена файла в RAM и сдвиг подсветки без sleep(0.1)
+                if os.path.exists(next_wav):
+                    os.replace(next_wav, cur_wav)
+                    cur_idx = next_idx
+                    self.par_index = cur_idx
+                    curses.ungetch(curses.KEY_RESIZE)
+                else:
+                    break
+        except Exception:
+            pass
+        finally:
+            self.voice_active = False
+            for f in (cur_wav, next_wav):
+                if os.path.exists(f):
+                    try:
+                        os.remove(f)
+                    except Exception:
+                        pass
+
+    def start_audio_export(self, mode, fmt):
+        """Запускает фоновую генерацию аудиокниги в OGG или MP3."""
+        import threading
+        if getattr(self, 'export_active', False):
+            self.export_active = False
+            return
+        self.export_active = True
+        self.export_progress = "0%"
+        threading.Thread(target=self._audio_export_worker, args=(mode, fmt), daemon=True).start()
+
+    def _audio_export_worker(self, mode, fmt):
+        import os, re, subprocess, curses
+
+        def safe_name(s):
+            s = re.sub(r'[\\/*?:"<>|]', '', str(s)).strip()
+            return s[:60] if s else "untitled"
+
+        def clean_block(lines_slice):
+            parts = []
+            for _, raw_text in lines_slice:
+                t = re.sub(r'\[.*?\]', '', raw_text).strip()
+                if t:
+                    parts.append(t)
+            return "\n".join(parts)
+
+        title = safe_name(self.content.meta.get('title') or os.path.splitext(os.path.basename(self.filename))[0])
+        author = str(self.content.meta.get('author') or 'Unknown')
+        out_dir = os.path.join(os.path.expanduser("~/Audiobooks"), title)
+        os.makedirs(out_dir, exist_ok=True)
+
+        # Формируем список задач: [(имя_файла, название_трека, текст), ...]
+        tasks = []
+        toc_sorted = sorted(self.toc, key=lambda x: x[1]) if self.toc else []
+
+        if mode == "book_single":
+            full_text = clean_block(self.lines)
+            if full_text:
+                tasks.append((f"{title}.{fmt}", title, full_text))
+
+        elif mode == "chapter":
+            start_idx = 0
+            end_idx = len(self.lines)
+            chap_title = "Chapter"
+            for i, (c_title, c_idx) in enumerate(toc_sorted):
+                if c_idx <= self.par_index:
+                    start_idx = c_idx
+                    chap_title = c_title
+                    end_idx = toc_sorted[i + 1][1] if i + 1 < len(toc_sorted) else len(self.lines)
+                else:
+                    break
+            chap_text = clean_block(self.lines[start_idx:end_idx])
+            if chap_text:
+                tasks.append((f"{safe_name(chap_title)}.{fmt}", chap_title, chap_text))
+
+        elif mode == "book_chapters":
+            if not toc_sorted:
+                full_text = clean_block(self.lines)
+                if full_text:
+                    tasks.append((f"001_{title}.{fmt}", title, full_text))
+            else:
+                # Если до первой главы есть вступление
+                if toc_sorted[0][1] > 0:
+                    intro_text = clean_block(self.lines[0:toc_sorted[0][1]])
+                    if intro_text:
+                        tasks.append((f"000_Intro.{fmt}", "Intro", intro_text))
+                for i, (c_title, c_idx) in enumerate(toc_sorted):
+                    next_idx = toc_sorted[i + 1][1] if i + 1 < len(toc_sorted) else len(self.lines)
+                    c_text = clean_block(self.lines[c_idx:next_idx])
+                    if c_text:
+                        num = str(i + 1).zfill(3)
+                        tasks.append((f"{num}_{safe_name(c_title)}.{fmt}", c_title, c_text))
+
+        shm_dir = '/dev/shm' if os.path.isdir('/dev/shm') else '/tmp'
+        tmp_wav = os.path.join(shm_dir, f'fb2less_export_{os.getpid()}.wav')
+
+        try:
+            total = len(tasks)
+            for idx, (fname, track_title, text_chunk) in enumerate(tasks):
+                if not self.export_active:
+                    break
+
+                self.export_progress = f"{int((idx / max(1, total)) * 100)}%"
                 curses.ungetch(curses.KEY_RESIZE)
+
+                # 1. Синтез главы во временный WAV
+                self._synthesize_to_wav(text_chunk, tmp_wav)
+                if not self.export_active:
+                    break
+
+                # 2. Кодирование в OGG или MP3 с тегами
+                out_path = os.path.join(out_dir, fname)
+                if os.path.exists(tmp_wav) and os.path.getsize(tmp_wav) > 0:
+                    codec_args = ['-c:a', 'libvorbis', '-q:a', '4'] if fmt == 'ogg' else ['-c:a', 'libmp3lame', '-b:a', '96k']
+                    ff_cmd = [
+                        'ffmpeg', '-y', '-i', tmp_wav,
+                        *codec_args,
+                        '-metadata', f'title={track_title}',
+                        '-metadata', f'artist={author}',
+                        '-metadata', f'album={title}',
+                        '-metadata', f'track={idx + 1}/{total}',
+                        out_path
+                    ]
+                    subprocess.run(ff_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+                if os.path.exists(tmp_wav):
+                    os.remove(tmp_wav)
+
+            self.export_progress = "DONE"
+            curses.ungetch(curses.KEY_RESIZE)
+            import time
+            time.sleep(2.0)
+        except Exception:
+            pass
+        finally:
+            self.export_active = False
+            self.export_progress = ""
+            if os.path.exists(tmp_wav):
+                try:
+                    os.remove(tmp_wav)
+                except Exception:
+                    pass
+            curses.ungetch(curses.KEY_RESIZE)
+
 
     def run(self):
         self.screen.nodelay(True)
@@ -731,6 +930,14 @@ class MainWindow:
                 self.last_auto_time = time.time()
 
             self.redraw_scr()
+
+            if getattr(self, 'sleep_timer_end', None) and time.time() >= self.sleep_timer_end:
+                self.sleep_timer_end = None
+                if getattr(self, 'voice_active', False):
+                    self.toggle_tts(stop=True)
+                self.auto_scroll = False
+                self.save_history()
+                self.redraw_scr()
 
             ch = self.screen.getch()
             if ch == -1:
@@ -833,6 +1040,17 @@ class MainWindow:
 
             elif ch == ord("V"):
                 self.toggle_tts()
+                self.redraw_scr()
+
+            elif ch == ord('T'):
+                self.cycle_sleep_timer()
+                self.redraw_scr()
+
+            elif ch == ord('A'):
+                if getattr(self, 'export_active', False):
+                    self.export_active = False  # Повторное нажатие отменяет экспорт
+                else:
+                    dialogs.show_audio_export(self)
                 self.redraw_scr()
 
             elif ch == ord("m"):
@@ -1130,12 +1348,12 @@ def main():
     history_path = os.path.join(config_dir, "history.json")
 
     if args.version:
-        print("fb2less version 1.0.6")
+        print("fb2less version 1.0.7")
         return
 
     if args.credits:
         print("┌──────────────────────────────────────────────────────────┐")
-        print("│                      fb2less v1.0.6                      │")
+        print("│                      fb2less v1.0.7                      │")
         print("├──────────────────────────────────────────────────────────┤")
         print("│  Разработчик:  measles                                   │")
         print("│                                                          │")

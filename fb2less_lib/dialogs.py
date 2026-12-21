@@ -579,3 +579,73 @@ def show_library(app):
             elif key in [ord('q'), ord('L')]: break
     except: pass
     app.redraw_scr()
+def show_audio_export(app):
+    """Меню выбора режима и формата экспорта аудиокниги."""
+    import curses, shutil
+
+    if not shutil.which('ffmpeg'):
+        r, c = app.screen.getmaxyx()
+        msg = f" {app.tr('err_no_ffmpeg')} "
+        app.screen.addstr(r - 1, 0, msg.ljust(c - 1)[:c - 1], curses.color_pair(5) | curses.A_BOLD)
+        app.screen.refresh()
+        curses.napms(1500)
+        return
+
+    modes = [
+        ("chapter", app.tr('ui_export_chapter')),
+        ("book_single", app.tr('ui_export_book_single')),
+        ("book_chapters", app.tr('ui_export_book_chapters')),
+    ]
+    formats = ["ogg", "mp3"]
+
+    cur_row = 0
+    fmt_idx = 0
+
+    r, c = app.screen.getmaxyx()
+    h, w = 9, min(c - 4, 48)
+    y, x = (r - h) // 2, (c - w) // 2
+    win = curses.newwin(h, w, y, x)
+    win.keypad(True)
+    win.bkgd(" ", curses.color_pair(1))
+
+    while True:
+        win.erase()
+        win.box()
+        title = f" {app.tr('ui_export_title')} "
+        win.addstr(0, max(1, (w - len(title)) // 2), title, curses.A_BOLD)
+
+        for idx, (_, label) in enumerate(modes):
+            style = curses.A_REVERSE if cur_row == idx else curses.A_NORMAL
+            win.addstr(idx + 2, 2, f" {label} ".ljust(w - 4), style)
+
+        fmt_style = curses.A_REVERSE if cur_row == 3 else curses.A_NORMAL
+        fmt_label = f" {app.tr('ui_export_format')}: < {formats[fmt_idx].upper()} > "
+        win.addstr(6, 2, fmt_label.ljust(w - 4), fmt_style)
+
+        win.refresh()
+        k = win.getch()
+
+        if k in [ord('j'), curses.KEY_DOWN]:
+            cur_row = (cur_row + 1) % 4
+        elif k in [ord('k'), curses.KEY_UP]:
+            cur_row = (cur_row - 1) % 4
+        elif k in [ord('h'), ord('l'), curses.KEY_LEFT, curses.KEY_RIGHT, ord(' ')] and cur_row == 3:
+            fmt_idx = (fmt_idx + 1) % len(formats)
+        elif k in [27, ord('q')]:
+            break
+        elif k in [10, 13, curses.KEY_ENTER]:
+            if cur_row == 3:
+                fmt_idx = (fmt_idx + 1) % len(formats)
+            else:
+                mode = modes[cur_row][0]
+                fmt = formats[fmt_idx]
+                win.erase()
+                win.refresh()
+                del win
+                app.start_audio_export(mode, fmt)
+                return
+
+    win.erase()
+    win.refresh()
+    del win
+    app.redraw_scr()

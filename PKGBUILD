@@ -1,7 +1,7 @@
 # Maintainer: 1mesles1 <https://github.com/1mesles1>
 
 pkgname=fb2less
-pkgver=1.0.6
+pkgver=1.0.7
 pkgrel=1
 pkgdesc="Advanced console reader (FB2, EPUB, TXT) with multi-language support and TTS"
 arch=('any')
@@ -15,7 +15,7 @@ optdepends=(
 makedepends=('git' 'python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 
 # Ссылка соберется автоматически из переменной url
-source=("git+${url}.git#tag=v${pkgver}")
+source=("$pkgname-$pkgver.tar.gz::https://github.com/1mesles1/fb2less/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 build() {
