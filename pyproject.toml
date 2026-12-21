@@ -15,7 +15,7 @@ fb2less = "fb2less_lib.reader:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["fb2less_lib*"]
-namespaces = false
+namespaces = true
 
 [tool.setuptools.package-data]
-fb2less_lib = ["locales/*.json"]
+"fb2less_lib.locales" = ["*.json"]
