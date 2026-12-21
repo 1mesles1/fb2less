@@ -19,19 +19,22 @@ source=("$pkgname-$pkgver.tar.gz::https://github.com/1mesles1/fb2less/archive/re
 sha256sums=('SKIP')
 
 build() {
-  cd "$pkgname"
-  python -m build --wheel --no-isolation
+    cd "$srcdir/$pkgname-$pkgver"
+    python -m build --wheel --no-isolation
 }
 
 package() {
-  cd "$pkgname"
-
-  python -m installer --destdir="$pkgdir" dist/*.whl
-
-  install -Dm644 fb2less.1 "$pkgdir/usr/share/man/man1/fb2less.1"
-  install -Dm644 fb2less.ru.1 "$pkgdir/usr/share/man/ru/man1/fb2less.1"
-  
-  if [ -f "LICENSE" ]; then
+    cd "$srcdir/$pkgname-$pkgver"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 fb2less.1 "$pkgdir/usr/share/man/man1/fb2less.1"
+    install -Dm644 fb2less.ru.1 "$pkgdir/usr/share/man/ru/man1/fb2less.1"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  fi
 }
+
+optdepends=(
+  'espeak-ng: alternative lightweight speech engine'
+  'rhvoice: high-quality speech engine (highly recommended for Russian language)'
+  'piper-tts: offline neural text-to-speech engine'
+  'ffmpeg: audiobook export to OGG/MP3'
+)
+
